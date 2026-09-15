@@ -1,110 +1,152 @@
 # CHESS
 
-CHESS is a Wolfram Language package for Chebyshev pseudo-spectral transport of
-canonical Feynman-integral differential equations along one-dimensional
-kinematic paths.
+CHESS solves linear differential equations along a one-dimensional path by
+Chebyshev-Lobatto collocation. The distribution contains two package files:
 
-## Contents
+- `Chess.wl`: canonical systems, `J' = epsilon B(t) J`.
+- `ChessNonCanonical.wl`: the extension for
+  `J' = (B0(t) + epsilon B1(t) + ... + epsilon^d Bd(t)) J`.
+  It loads the adjacent main package automatically.
 
-- `Chess.wl` - the package.
-- `examples/run_example.wls` - runnable examples matching the paper benchmarks.
-- `examples/run_tests.wls` - lightweight pass/fail smoke tests.
-- `examples/BHB_family_example.nb` - a detailed notebook for the 3L5P BHB
-  workflow.
-- `examples/expected/` - sample outputs for the smoke-test settings.
-- `data/` - matrices, prepared one-dimensional letters, boundary values, and
-  references needed by the examples.
+Both solvers advance one epsilon coefficient at a time and reuse their linear
+solver. The extension accepts any finite number of nonnegative epsilon powers.
+Only indices touched by B0 require a coupled solve; when B0 is zero, all
+components use the scalar CHESS operator. Both package files use positional
+lists. Case-specific preparation belongs in the examples.
 
-No benchmark logs, paper source files, development scripts, or temporary files
-are included in this release archive.
+## Requirements and examples
 
-## Requirements
-
-- Wolfram Mathematica / WolframScript 13.0 or newer.
-
-The bundled examples have been smoke-tested with Mathematica 14.3.  Earlier
-13.x versions should work because the package uses standard Wolfram Language
-functions, and the previous release smoke tests were checked on 13.0.1.
-
-## Examples
-
-From this directory:
+Wolfram Mathematica or WolframScript 13.0 or newer. The original release was
+checked on 13.0.1; the current regression tests use 14.3.
 
 ```bash
-wolframscript -file examples/run_example.wls DP
-```
-
-Arguments are:
-
-```bash
-wolframscript -file examples/run_example.wls CASE NODES KERNELS PRECISION PRECISION_A
-```
-
-Available cases:
-
-- `DP` - two-loop six-point DP physical-region transport, no endpoint
-  regularization, checked against the bundled AMFlow value.
-- `PBB`, `BPB`, `BHB`, `PBP` - three-loop five-point planar families, using
-  left-endpoint regularization at the maximally symmetric Euclidean point.
-- `NPTB` - two-loop non-planar triangle family (b) using the full
-  18-dimensional direct matrix evaluator with elliptic periods, checked
-  against bundled AMFlow endpoint values.
-
-Small smoke-style runs:
-
-```bash
-wolframscript -file examples/run_example.wls DP 8 1 60 80
-wolframscript -file examples/run_example.wls PBB 8 1 60 80
-wolframscript -file examples/run_example.wls BPB 8 1 60 80
-wolframscript -file examples/run_example.wls BHB 8 1 60 80
-wolframscript -file examples/run_example.wls PBP 8 1 60 80
-wolframscript -file examples/run_example.wls NPTB 48 1 100 140
-```
-
-Paper-scale runs use larger node counts and more kernels.  For example, the
-paper uses 72, 96, and 120 nodes for the DP physical-region convergence table,
-96 and 120 nodes for the 3L5P node-convergence comparison, and node counts from
-96 to 512 for the non-planar triangle direct-matrix benchmark.
-
-The runner prints matrix dimensions, endpoint mode, runtime, endpoint
-diagnostics, a final-state checksum, and a reference error when a reference is
-bundled.
-
-## Smoke Tests
-
-Run all lightweight release checks with:
-
-```bash
+wolframscript -file examples/run_example.wls PBB 24 1 100 120
+wolframscript -file examples/run_example.wls PBB 24 1 100 120 Automatic
+wolframscript -file examples/noncanonical_example.wls
 wolframscript -file examples/run_tests.wls
 ```
 
-A successful run terminates with exit code 0 and prints
-`CHESS_RELEASE_TESTS_PASSED`.
+The runner takes `CASE NODES KERNELS PRECISION PRECISION_A CONFORMAL_MAP`.
+Cases are `DP`, `PBB`, `BPB`, `BHB`, `PBP`, and `NPTB`: physical-region
+two-loop six-point transport, four left-regularized three-loop five-point
+families, and the full 18-dimensional elliptic non-planar triangle system.
+The notebooks use paths relative to their saved location; keep them in the
+`examples/` directory and evaluate their cells in order. They contain no saved
+outputs or machine-specific paths. Command-line scripts also locate their data
+relative to the script file, so they can run from any working directory.
 
-The smoke tests use one kernel and low node counts.  They verify numerical
-agreement for the DP and NPTB examples and successful endpoint-regularized
-completion for the four 3L5P families.
+| Example | Purpose | Check |
+|---|---|---|
+| `BHB_family_example.nb` | BHB preparation, left regularization and automatic mapping; change `family` for PBB, BPB or PBP | Orders 24 and 48, mapped and ordinary grids |
+| `noncanonical_example.nb` / `.wls` | Coupled B0 and nonzero B1, B3; automatic mapping | Analytic endpoint coefficients |
+| `run_example.wls DP` | Physical two-loop six-point transport | Bundled AMFlow endpoint |
+| `run_example.wls NPTB` | Full 18-dimensional elliptic triangle | Bundled AMFlow endpoint |
+| `run_tests.wls` | Small checks covering all runnable cases | Exit code 0 on success |
 
-## Input Convention
+`data/` contains only the matrices, one-forms, boundaries and references needed
+by these examples. The 3L5P node differences estimate convergence; they are not
+independent reference values. Test logs and development files are not part of
+this distribution.
 
-For a standard dlog problem, provide:
+## Canonical interface
 
-- `Atilde`: a matrix whose entries are linear combinations of `Log[W[i]]` or
-  `logW[i]`;
-- `dLettersLine`: a list where `dLettersLine[[i]]` is
-  `d log(W_i(x(t))) / dt`;
-- `boundaryValues`: an `nIntegrals x nEpsilonOrders` matrix of epsilon
-  coefficients at the left endpoint;
-- a path interval, usually `{0, 1}`.
+```wl
+Get["Chess.wl"];
+result = SpectralPropagate[nAt, boundaryValues, {0, 1},
+  "Nodes" -> 48, "Precision" -> 100, "WorkingPrecisionA" -> 120,
+  "RegularizedEndpoints" -> {"Left"},
+  "ParallelKernels" -> 12, "ConformalMap" -> Automatic];
+final = CHESSFinalState[result];
+```
 
-The package core supports the unified `W`/`logW` convention.  Case-specific
-letter heads, such as legacy `Wtilde` or `What`, are converted in the examples
-before calling `CHESSAtildeLinearData[]`.
+Boundary values have one row per integral and consecutive epsilon coefficients
+as columns. `Nodes -> m` means **m+1** collocation points. Omitted lower epsilon
+coefficients are assumed zero.
 
-The NPTB example shows the more general interface: users may supply any
-matrix-valued function `nAfun[t]`, not necessarily one assembled from prepared
-dlog letters.  In that example the runner evaluates the full 18-dimensional
-family-b matrix from Ref. arXiv:2305.13951 directly on the path `y=1/100` to
-`y=1/20`; the matrix entries include the period `psi0(y)`, built from
-Mathematica's `EllipticK[m]`, the complete elliptic integral of the first kind
-with parameter `m = k^2`.  The release example does not evaluate `EllipticE`.
+The helper `nAt[t, "Precision" -> p]` uses global `Atilde` and `dLettersLine`.
+Atilde is linear in `Log[W[i]]` or `logW[i]`; `dLettersLine[[i]]` holds the
+corresponding pulled-back one-form coefficient. Constants in Atilde differentiate
+to zero. Convert legacy letter names in the example. `CHESSClearCaches[]`
+resets prepared data when changing problems.
+
+Alternatively, `f[t, "Precision" -> p]` may return B(t) directly, including
+special functions. A batch backend uses `CHESSNodeEvaluator[scalar, batch]`,
+where `batch[nodes, precision, threads]` returns one matrix per node. The
+triangle example evaluates elliptic periods through `EllipticK[m]`, with
+parameter `m=k^2`.
+
+## Non-canonical interface
+
+```wl
+Get["ChessNonCanonical.wl"];
+(* matrices[t,p] returns {B0(t), B1(t), ..., Bd(t)}. *)
+result = SpectralPropagatePolynomialEpsilon[matrices, boundaryValues, {0, 1},
+  "Nodes" -> 48, "Precision" -> 100, "WorkingPrecisionA" -> 120,
+  "ParallelKernels" -> 12];
+final = CHESSFinalState[result];
+```
+
+The evaluator accepts `(t, precision)` or just `t`; a list of individual matrix
+evaluators also works. Include zero matrices for missing powers.
+`EpsilonDegree -> Automatic` infers the degree; an integer selects a prefix.
+Negative powers of epsilon are outside this interface. `Segments -> s`
+divides the interval into consecutive solves. The batch wrapper returns one
+list `{B0,...,Bd}` per node.
+
+## Endpoints and parallelism
+
+`RegularizedEndpoints` accepts `{}`, `"Left"`, `"Right"`, or `All`. These modes
+handle removable Fuchsian poles with regular solutions. The canonical solver
+obtains Laurent data from prepared one-forms. The extension takes it explicitly:
+
+```wl
+"EndpointData" -> {
+  a -> {{R0a, M0a}, {R1a, M1a}, ...},
+  b -> {{R0b, M0b}, {R1b, M1b}, ...}
+}
+```
+
+Here `Bp(t)=Rp/(t-a)+Mp+...` at a, and likewise at b. Include all requested
+epsilon powers. `CHESSEndpointInfo` and `CHESSEndpointSubBlocks` describe
+canonical endpoint data; the extension currently leaves these result fields empty.
+
+`ParallelEvaluation -> Automatic` parallelizes matrix preparation.
+`ParallelKernels` defaults to 1; `All` or `Infinity` requests the configured
+local cap. `LinearSolverMethod` applies to scalar and coupled factorizations.
+The canonical `SolveStrategy -> "SequentialEpsilon"` option remains accepted
+for existing notebooks and does not select another solver.
+
+## Automatic fractional mapping
+
+`ConformalMap -> False` preserves the ordinary grid and is the default.
+`Automatic` scans prepared nAt one-forms, using only slots present in Atilde.
+`CHESSDetectSingularities[expressions,t,p]` finds complex zeros of denominator
+factors and algebraic radicands. They are conservative singularity candidates:
+cancellations may remove some. This does not detect zeros of the solution or
+claim completeness for transcendental functions.
+
+For a direct evaluator, supply `SingularityExpressions -> {expressions...}`
+and `SingularityVariable -> t`, or an explicit `Singularities -> {poles...}`.
+These options also work in the extension. Unsupported expressions produce a
+message requesting explicit singularities.
+
+On [a,b], with c=(a+b)/2 and h=(b-a)/2, the map is
+
+```text
+t = c + h (x+r)/(1+r x),    -1 <= x <= 1,    |r| < 1.
+```
+
+A bounded search maximizes the smallest mapped Bernstein rho. Physical infinity
+and the identity map r=0 are included. A numeric `ConformalMap -> r` fixes r.
+This geometric criterion is a heuristic, not an error bound or a guarantee of
+improved accuracy.
+
+B is evaluated at physical nodes and `D_t = diag(dx/dt) D_x`. Original
+residues and finite parts therefore remain valid. Mapped nodes stay on the same
+real interval; this cannot bypass an interior pole. Such candidates are rejected;
+declared regularized endpoints are omitted from the search.
+
+`CHESSMapInfo[result]` returns `{r, candidates, rhoBefore, rhoAfter}`.
+`CHESSNodes`, `CHESSStateVectors`, and `CHESSFinalState` refer to physical
+coordinates. Segmented non-canonical results currently omit per-segment map
+diagnostics.

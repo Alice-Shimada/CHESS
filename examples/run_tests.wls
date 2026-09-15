@@ -74,6 +74,12 @@ runOne[{case_, nodes_, kernels_, precision_, precisionA_, threshold_}] := Module
 ];
 
 passes = runOne /@ tests;
+extensionRun = RunProcess[{"wolframscript", "-file",
+  FileNameJoin[{scriptDir, "noncanonical_example.wls"}]}];
+extensionPass = extensionRun["ExitCode"] === 0;
+Print["CHESS_RELEASE_TEST case=NonCanonical status=", If[extensionPass, "PASS", "FAIL"]];
+If[!extensionPass, Print[extensionRun["StandardOutput"]]; Print[extensionRun["StandardError"]]];
+passes = Append[passes, extensionPass];
 If[And @@ passes,
   Print["CHESS_RELEASE_TESTS_PASSED"];
   Quit[0],

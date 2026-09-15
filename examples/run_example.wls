@@ -27,6 +27,7 @@ nodes = If[Length[args] >= 2, ToExpression[args[[2]]], 24];
 kernels = If[Length[args] >= 3, ToExpression[args[[3]]], 1];
 precision = If[Length[args] >= 4, ToExpression[args[[4]]], 80];
 precisionA = If[Length[args] >= 5, ToExpression[args[[5]]], 100];
+conformalMap = If[Length[args] >= 6, ToExpression[args[[6]]], False];
 
 ClearAll[
   requireFile,
@@ -200,6 +201,7 @@ Print[
     "ParallelEvaluation" -> If[kernels > 1, True, False],
     "ParallelKernels" -> kernels,
     "RegularizedEndpoints" -> regularizedEndpoints,
+    "ConformalMap" -> conformalMap,
     "SolveStrategy" -> "SequentialEpsilon"
   ]
 ];
@@ -221,6 +223,7 @@ Print[
 
 Print[
   "endpointInfo=", CHESSEndpointInfo[result],
+  " mapInfo=", N[CHESSMapInfo[result], 12],
   " finalChecksum=", formatValue[Total[Flatten[final]]]
 ];
 

@@ -9,8 +9,6 @@
   - use ordinary positional lists instead of keyed containers;
   - keep matrix data sparse whenever possible;
   - keep case-specific input conversions in the examples, not in the core.
-  The result is less decorative, but faster to distribute to subkernels and
-  cheaper to index in the hot loops.
 *)
 
 ClearAll[
@@ -22,10 +20,15 @@ ClearAll[
   $CHESSAtildeLinearHash,
   $CHESSAtildeLinearData,
   $CHESSCacheGeneration,
-  $CHESSVersion
+  $CHESSVersion,
+  CHESSNodeEvaluator,
+  CHESSNodeEvaluatorQ,
+  CHESSNodeEvaluatorScalar,
+  CHESSNodeEvaluatorBatch,
+  CHESSBatchThreadCount
 ];
 
-$CHESSVersion = "0.1.0";
+$CHESSVersion = "0.3.0";
 $CHESSCacheGeneration = 0;
 
 (* Public messages for malformed prepared input. *)
@@ -36,12 +39,23 @@ CHESSAtildeLinearCombination::slots =
   "dLettersLine has length `1`, but Atilde uses logW slot `2`.";
 
 nAt::usage = "nAt[t] evaluates the cached one-dimensional differential-equation matrix at path parameter t, using global Atilde and dLettersLine.";
-SpectralPropagate::usage = "SpectralPropagate[nAfun, y0, {x0, x1}, opts] transports epsilon coefficients from x0 to x1 by Chebyshev--Lobatto collocation.";
-CHESSFinalState::usage = "CHESSFinalState[result] returns the transported epsilon-coefficient matrix at the right endpoint.";
-CHESSEndpointInfo::usage = "CHESSEndpointInfo[result] returns endpoint regularization diagnostics stored in a CHESS result.";
-CHESSClearCaches::usage = "CHESSClearCaches[] clears cached Atilde decompositions, endpoint data, and node operators.";
 CHESSAtildeLinearData::usage = "CHESSAtildeLinearData[] returns the cached sparse letter-slot decomposition {zero, slots, matrices} of the current Atilde.";
 CHESSAtildeLinearCombination::usage = "CHESSAtildeLinearCombination[values, prec] combines cached Atilde letter matrices with dLog values.";
+CHESSNodeEvaluator::usage = "CHESSNodeEvaluator[scalar,batch] supplies both a scalar matrix evaluator and batch[nodes,precision,threads] to CHESS.";
+
+(* A positional wrapper advertises a batch node backend without changing the
+   long-standing scalar evaluator interface or introducing keyed containers. *)
+CHESSNodeEvaluatorQ[expr_] := MatchQ[Unevaluated[expr], CHESSNodeEvaluator[_, _]];
+CHESSNodeEvaluatorScalar[CHESSNodeEvaluator[scalar_, _]] := scalar;
+CHESSNodeEvaluatorBatch[CHESSNodeEvaluator[_, batch_]] := batch;
+
+(* Native evaluators manage their own threads and therefore need the requested
+   count without launching Wolfram subkernels at this stage. *)
+CHESSBatchThreadCount[parallelSpec_, m_Integer, kernelSpec_] := Which[
+  parallelSpec === False || parallelSpec === None, 1,
+  parallelSpec === Automatic && m < 8, 1,
+  True, CHESSRequestedKernelCount[kernelSpec, m]
+];
 
 (* Normalize the public Atilde input convention to internal logW[i] markers. *)
 CHESSNormalizeAtildeInput[mat_] :=
@@ -214,7 +228,6 @@ ClearAll[
   EndpointPointIndex,
   CHESSParallelAvailableQ,
   CHESSResolveParallelQ,
-  CHESSPrepareParallel,
   CHESSPrepareEndpointParallel,
   CHESSPrepareNodeParallel,
   BuildNodeOperatorData,
@@ -230,6 +243,8 @@ ClearAll[
 
 SpectralPropagate::solvefail =
   "Linear solve failed at epsilon layer `1`; returned head `2` with dimensions `3`.";
+SpectralPropagate::badbatch =
+  "The batch node evaluator returned `1`; expected one matrix for each of `2` ordinary nodes.";
 
 SpectralPropagate::usage = "SpectralPropagate[nAfun, y0, {x0, x1}, opts] transports epsilon coefficients from x0 to x1 by Chebyshev--Lobatto collocation.";
 CHESSFinalState::usage = "CHESSFinalState[result] returns the transported epsilon-coefficient matrix at the right endpoint.";
@@ -479,6 +494,144 @@ ChebyshevLobattoData[m_Integer?Positive, {a_, b_}, prec_ : 100] := Module[
   {xMapped[[order]], dMapped[[order, order]]}
 ];
 
+(* ::Section:: *)
+(* Pole detection and fractional conformal grids *)
+
+ClearAll[CHESSDetectSingularities, CHESSBernsteinRho, CHESSMapScore,
+  CHESSChooseMap, CHESSCollocationData, CHESSMapInfo];
+
+CHESSDetectSingularities::usage =
+  "CHESSDetectSingularities[expressions, variable, precision] finds complex zeros of denominator and algebraic branch factors in pulled-back one-forms. These are conservative singularity candidates, not zeros of the solution.";
+CHESSMapInfo::usage =
+  "CHESSMapInfo[result] returns {parameter, candidates, rhoBefore, rhoAfter}, or {} when conformal mapping is disabled.";
+CHESSDetectSingularities::factor =
+  "Could not resolve the singularity factor `1`. Supply explicit Singularities for this evaluator.";
+CHESSCollocationData::source =
+  "Automatic mapping needs prepared nAt data, SingularityExpressions, or an explicit Singularities list.";
+CHESSCollocationData::map =
+  "ConformalMap must be False, Automatic, or a real parameter strictly between -1 and 1; interval must be real and increasing.";
+CHESSCollocationData::onpath =
+  "Singularity candidates `1` are on the interval and are not declared regularized endpoints. A real fractional map cannot bypass them.";
+
+(* Inspect only nonzero sparse entries. Fractional powers add branch points;
+   negative powers add poles. A plain polynomial one-form has no finite poles.
+   NSolve can handle algebraic factors without expanding a full matrix. *)
+CHESSDetectSingularities[expressions_, variable_Symbol, precision_ : 60] := Module[
+  {entries, factors, roots, factor, polynomial, solutions, values, wp, unsupported},
+  wp = If[precision === MachinePrecision, 40, precision];
+  entries = expressions /. s_SparseArray :> Last /@ Most[ArrayRules[s]];
+  unsupported = Cases[entries, e_ /; !AtomQ[e] && !FreeQ[e, variable] &&
+    !MemberQ[{List, Plus, Times, Power}, Head[e]] :> e, {0, Infinity}];
+  If[unsupported =!= {},
+    Message[CHESSDetectSingularities::factor, First[unsupported]]; Return[$Failed]];
+  factors = DeleteDuplicates @ Cases[entries,
+    Power[base_, exponent_] /;
+      (IntegerQ[exponent] && exponent < 0 || Head[exponent] === Rational) &&
+      !FreeQ[base, variable] :> base, {0, Infinity}];
+  roots = {};
+  Do[
+    polynomial = Numerator[Together[factor]];
+    solutions = Quiet @ Check[
+      NSolve[polynomial == 0, variable, WorkingPrecision -> wp], $Failed];
+    If[solutions === $Failed || !ListQ[solutions],
+      Message[CHESSDetectSingularities::factor, factor]; Return[$Failed]];
+    values = variable /. solutions;
+    If[!VectorQ[values, NumericQ],
+      Message[CHESSDetectSingularities::factor, factor]; Return[$Failed]];
+    roots = Join[roots, N[values, wp]],
+    {factor, factors}];
+  DeleteDuplicates[SortBy[roots, {Re, Im}],
+    Abs[#1 - #2] < 10^(-Floor[wp/2]) Max[1, Abs[#1], Abs[#2]] &]
+];
+
+CHESSBernsteinRho[Infinity] := Infinity;
+CHESSBernsteinRho[z_] := Module[{w},
+  w = z + Sqrt[z - 1] Sqrt[z + 1];
+  If[TrueQ[Abs[w] == 0], Infinity, Max[Abs[w], 1/Abs[w]]]
+];
+
+(* s=(t-c)/h and x=(s-r)/(1-r s). Include the preimage of physical
+   infinity, x=-1/r, since the map itself introduces a rational denominator. *)
+CHESSMapScore[r_, normalizedPoles_] := Module[{images},
+  images = If[r == 0, normalizedPoles,
+    Append[If[Abs[1 - r #] < 10^-30, Infinity, (# - r)/(1 - r #)] & /@
+      normalizedPoles, -1/r]];
+  If[images === {}, Infinity, Min[CHESSBernsteinRho /@ images]]
+];
+
+(* Deterministic bounded search; r=0 is always a candidate.  The selected
+   parameter is an exact rational defining a grid, not padded physical data. *)
+CHESSChooseMap[normalizedPoles_] := Module[
+  {lo = -999/1000, hi = 999/1000, grid, scores, index, best = 0, width},
+  If[normalizedPoles === {}, Return[0]];
+  Do[
+    grid = DeleteDuplicates[Join[{0, best}, Subdivide[lo, hi, 100]]];
+    scores = CHESSMapScore[#, normalizedPoles] & /@ N[grid, 40];
+    index = First[Ordering[scores, -1]];
+    best = grid[[index]];
+    width = (hi - lo)/100;
+    lo = Max[-999/1000, best - width];
+    hi = Min[999/1000, best + width],
+    {4}];
+  If[CHESSMapScore[N[best, 40], normalizedPoles] >
+      CHESSMapScore[0, normalizedPoles] (1 + 10^-10), best, 0]
+];
+
+Options[CHESSCollocationData] = {
+  "ConformalMap" -> False,
+  "Singularities" -> Automatic,
+  "SingularityExpressions" -> Automatic,
+  "SingularityVariable" -> t,
+  "RegularizedEndpoints" -> {}
+};
+
+(* Keep the equations in physical t coordinates: D_t=(dx/dt) D_x.
+   B(t), residues, and finite parts therefore retain their original meaning.
+   Both the canonical solver and the extension call this one grid routine. *)
+CHESSCollocationData[nAfun_, m_, interval : {a_, b_}, prec_, OptionsPattern[]] := Module[
+  {mode, poles, expressions, regular, normalized, onPath, r, base, x, h, c,
+    physical, derivative, tolerance = 10^-25},
+  mode = OptionValue["ConformalMap"];
+  If[mode === False || mode === None,
+    Return[Append[ChebyshevLobattoData[m, interval, prec], {}]]];
+  If[!TrueQ[NumericQ[a] && NumericQ[b] && Im[a] == 0 && Im[b] == 0 && a < b] ||
+     !(mode === Automatic || TrueQ[NumericQ[mode] && Im[mode] == 0 && -1 < mode < 1]),
+    Message[CHESSCollocationData::map]; Return[$Failed]];
+  poles = OptionValue["Singularities"];
+  expressions = OptionValue["SingularityExpressions"];
+  If[poles === Automatic,
+    If[expressions === Automatic && mode =!= Automatic, poles = {},
+      If[expressions === Automatic,
+        If[(nAfun === nAt || MatchQ[nAfun, CHESSNodeEvaluator[nAt, _]]) &&
+            ValueQ[dLettersLine] && (ValueQ[Atilde] || ValueQ[$CHESSAtildeLinearData]),
+          expressions = dLettersLine[[CHESSAtildeLinearData[][[2]]]],
+          Message[CHESSCollocationData::source]; Return[$Failed]]];
+      poles = CHESSDetectSingularities[expressions, OptionValue["SingularityVariable"], 60]]];
+  If[poles === $Failed, Return[$Failed]];
+  If[!ListQ[poles] || !VectorQ[poles, NumericQ],
+    Message[CHESSCollocationData::source]; Return[$Failed]];
+  regular = NormalizeRegularizedEndpoints[OptionValue["RegularizedEndpoints"], interval];
+  c = (a + b)/2; h = (b - a)/2;
+  poles = Select[poles,
+    !AnyTrue[regular, Function[endpoint, Abs[# - endpoint] < tolerance Abs[b-a]]] &];
+  normalized = N[(poles - c)/h, 40];
+  onPath = Select[normalized, Abs[Im[#]] < tolerance && -1 <= Re[#] <= 1 &];
+  If[onPath =!= {}, Message[CHESSCollocationData::onpath, c + h onPath]; Return[$Failed]];
+  r = If[mode === Automatic, CHESSChooseMap[normalized], Rationalize[mode, 0]];
+  base = ChebyshevLobattoData[m, {-1, 1}, prec]; x = base[[1]];
+  physical = N[c + h (x + r)/(1 + r x), prec];
+  physical[[1]] = N[a, prec]; physical[[-1]] = N[b, prec];
+  derivative = N[MapThread[Times,
+    {(1 + r x)^2/(h (1-r^2)), base[[2]]}], prec];
+  {physical, derivative, {r, poles, CHESSMapScore[0, normalized],
+    CHESSMapScore[N[r, 40], normalized]}}
+];
+
+CHESSMapInfo[result_] := If[Length[result] >= 7, result[[7]], {}];
+
+(* ::Section:: *)
+(* Scalar collocation and parallel evaluation *)
+
 (* Scalar collocation matrix for y'(t)=source(t), with y(x0) fixed in row 1. *)
 BaseScalarCollocationMatrix[derivMat_] := Module[{m, rules},
   m = Length[derivMat] - 1;
@@ -615,18 +768,72 @@ CHESSPrepareNodeParallel[nAfun_] := Module[{dir},
   Quiet @ Check[DistributeDefinitions[nAfun], Null];
 ];
 
-(* Prepare both endpoint and node evaluation helpers. *)
-CHESSPrepareParallel[nAfun_] := (
-  CHESSPrepareEndpointParallel[];
-  CHESSPrepareNodeParallel[nAfun]
-);
-
 (* Build per-node operators.
    A regularized endpoint stores {1,R,Mfinite}; an ordinary node stores {0,B(t_j)}. *)
-BuildNodeOperatorData[nAfun_, nodes_, endpoints_, endpointOperators_, prec_, precA_, parallelQ_, firstIndex_ : 2] := Module[
-  {m, buildOne, taskCount},
+BuildNodeOperatorData[
+  nAfun_, nodes_, endpoints_, endpointOperators_, prec_, precA_, parallelQ_,
+  firstIndex_ : 2, batchThreads_ : 1
+] := Module[
+  {
+    m, buildOne, taskCount, batchQ, indices, ordinaryIndices,
+    ordinaryValues, ordinaryCursor, result, endpointIndex, position
+  },
   m = Length[nodes] - 1;
   taskCount = m + 2 - firstIndex;
+  batchQ = CHESSNodeEvaluatorQ[nAfun];
+
+  (* A batch evaluator receives all ordinary nodes in one call.  Endpoint rows
+     remain owned by the existing regularization code and are spliced back into
+     their original positions afterwards. *)
+  If[batchQ,
+    indices = Range[firstIndex, m + 1];
+    ordinaryIndices = Select[
+      indices,
+      EndpointPointIndex[nodes[[#]], endpoints] === 0 &
+    ];
+    ordinaryValues = If[
+      ordinaryIndices === {},
+      {},
+      Quiet @ Check[
+        CHESSNodeEvaluatorBatch[nAfun][
+          nodes[[ordinaryIndices]],
+          precA,
+          batchThreads
+        ],
+        $Failed
+      ]
+    ];
+    If[ordinaryValues === $Failed || !ListQ[ordinaryValues] ||
+        Length[ordinaryValues] =!= Length[ordinaryIndices],
+      Message[
+        SpectralPropagate::badbatch,
+        If[ordinaryValues === $Failed, $Failed, Head[ordinaryValues]],
+        Length[ordinaryIndices]
+      ];
+      Return[$Failed]
+    ];
+
+    result = ConstantArray[Null, Length[indices]];
+    ordinaryCursor = 1;
+    Do[
+      position = indices[[j]];
+      endpointIndex = EndpointPointIndex[nodes[[position]], endpoints];
+      If[endpointIndex > 0,
+        result[[j]] = {
+          1,
+          endpointOperators[[endpointIndex, 1]],
+          endpointOperators[[endpointIndex, 2]]
+        },
+        result[[j]] = {
+          0,
+          SparseArray[N[ordinaryValues[[ordinaryCursor]], prec]]
+        };
+        ordinaryCursor++
+      ],
+      {j, Length[indices]}
+    ];
+    Return[result]
+  ];
 
   (* The left boundary row is skipped in ordinary propagation but included for
      the lifted left-regularized problem. *)
@@ -729,7 +936,7 @@ CHESSScalarCollocationSolve[scalarSolverOrMatrix_, rhs_, n_Integer?Positive, met
   SetPrecision[solutionMatrix, prec]
 ];
 
-Options[SpectralPropagate] = {
+Options[SpectralPropagate] = Join[DeleteCases[Options[CHESSCollocationData], "RegularizedEndpoints" -> _], {
   (* Chebyshev-Lobatto order; the actual collocation grid has Nodes+1 points. *)
   "Nodes" -> 48,
 
@@ -752,7 +959,7 @@ Options[SpectralPropagate] = {
 
   (* Kept for older callers; the only implementation is the sequential-weight solver. *)
   "SolveStrategy" -> "SequentialEpsilon"
-};
+}];
 
 (* Main propagation routine.
    Epsilon coefficients are solved one layer at a time. The Chebyshev matrix is
@@ -763,7 +970,9 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     m, prec, precA, endpointPrec, collocation, nodes, derivMat, n, k,
     scalarBaseBlock, scalarSolver, solverMethod, coeffSolutions, rhs, solutionMat,
     values, finalValue, coeff, j, offset, regularizedEndpoints, activeRegularizedEndpoints, endpointSubBlocks,
-    endpointInfo, parallelQ, nodeParallelQ, nodeSubBlocks, source, leftEndpointRegularized, zValues
+    endpointInfo, parallelQ, nodeParallelQ, nodeSubBlocks, source,
+    leftEndpointRegularized, zValues, batchEvaluatorQ, batchThreadCount,
+    parallelSpec, kernelSpec
   },
   (* Read options once so the inner loops do not repeatedly call OptionValue. *)
   m = OptionValue["Nodes"];
@@ -773,17 +982,15 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
   solverMethod = OptionValue["LinearSolverMethod"];
 
   (* Build collocation nodes and the scalar derivative matrix once. *)
-  collocation = ChebyshevLobattoData[m, {x0, x1}, prec];
+  collocation = CHESSCollocationData[nAfun, m, {x0, x1}, prec,
+    Sequence @@ FilterRules[{opts}, Options[CHESSCollocationData]]];
+  If[collocation === $Failed, Return[$Failed]];
   nodes = N[collocation[[1]], prec];
   derivMat = N[collocation[[2]], prec];
 
   (* y0 is n x k: n master integrals and k epsilon coefficients. *)
   n = Dimensions[y0][[1]];
   k = Dimensions[y0][[2]];
-
-  (* Endpoint extraction and node matrix evaluation are the only parallel stages. *)
-  parallelQ = CHESSResolveParallelQ[OptionValue["ParallelEvaluation"], m, OptionValue["ParallelKernels"]];
-  If[parallelQ, CHESSPrepareEndpointParallel[]];
 
   (* Left endpoint regularization changes the unknown from y to z=(y-y0)/(t-x0). *)
   regularizedEndpoints = NormalizeRegularizedEndpoints[OptionValue["RegularizedEndpoints"], {x0, x1}];
@@ -797,6 +1004,24 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
        condition, so only endpoints among Rest[nodes] are active. *)
     ActiveRegularizedEndpoints[regularizedEndpoints, nodes]
   ];
+
+  parallelSpec = OptionValue["ParallelEvaluation"];
+  kernelSpec = OptionValue["ParallelKernels"];
+  batchEvaluatorQ = CHESSNodeEvaluatorQ[nAfun];
+  batchThreadCount = If[
+    batchEvaluatorQ,
+    CHESSBatchThreadCount[parallelSpec, m, kernelSpec],
+    1
+  ];
+
+  (* A native batch evaluator receives a thread count directly.  Wolfram
+     subkernels are launched only if endpoint extraction itself needs them. *)
+  parallelQ = If[
+    batchEvaluatorQ && activeRegularizedEndpoints === {},
+    False,
+    CHESSResolveParallelQ[parallelSpec, m, kernelSpec]
+  ];
+  If[parallelQ, CHESSPrepareEndpointParallel[]];
 
   (* Convert each active spurious pole into sparse residue/finite matrices. *)
   endpointSubBlocks = Table[
@@ -812,7 +1037,8 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     {point, activeRegularizedEndpoints}
   ];
 
-  nodeParallelQ = parallelQ && (m + 2 - If[TrueQ[leftEndpointRegularized], 1, 2] >= 8);
+  nodeParallelQ = !batchEvaluatorQ && parallelQ &&
+    (m + 2 - If[TrueQ[leftEndpointRegularized], 1, 2] >= 8);
   If[nodeParallelQ, CHESSPrepareNodeParallel[nAfun]];
 
   (* Build B(t_j) for ordinary nodes and endpoint operator data for endpoint nodes. *)
@@ -826,8 +1052,10 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     nodeParallelQ,
     (* Ordinary propagation starts at node 2 because node 1 is the boundary row.
        Lifted left regularization starts at node 1 because z is unknown there. *)
-    If[TrueQ[leftEndpointRegularized], 1, 2]
+    If[TrueQ[leftEndpointRegularized], 1, 2],
+    batchThreadCount
   ];
+  If[nodeSubBlocks === $Failed, Return[$Failed]];
 
   (* The scalar collocation matrix is the same for every master integral. *)
   scalarBaseBlock = N[
@@ -918,7 +1146,9 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
 
   (* Result is a compact positional list:
      {nodes, nodeValues, finalState, endpointSubBlocks, endpointInfo, strategy}. *)
-  {nodes, values, finalValue, Transpose[{activeRegularizedEndpoints, endpointSubBlocks}], endpointInfo, "SequentialEpsilon"}
+  With[{result = {nodes, values, finalValue,
+      Transpose[{activeRegularizedEndpoints, endpointSubBlocks}], endpointInfo, "SequentialEpsilon"}},
+    If[collocation[[3]] === {}, result, Append[result, collocation[[3]]]]]
 ];
 
 (* Public entry point. *)
