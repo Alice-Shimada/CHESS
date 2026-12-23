@@ -28,7 +28,7 @@ ClearAll[
   CHESSBatchThreadCount
 ];
 
-$CHESSVersion = "0.3.0";
+$CHESSVersion = "0.3.1";
 $CHESSCacheGeneration = 0;
 
 (* Public messages for malformed prepared input. *)
@@ -237,12 +237,15 @@ ClearAll[
   CHESSRequestedKernelCount,
   CHESSValidSolutionMatrixQ,
   CHESSScalarCollocationSolve,
+  CHESSFiniteMatrixQ,
   CHESSBuildLinearSolver,
   CHESSClearCaches
 ];
 
 SpectralPropagate::solvefail =
   "Linear solve failed at epsilon layer `1`; returned head `2` with dimensions `3`.";
+SpectralPropagate::invalid =
+  "Invalid or nonfinite data in `1`.";
 SpectralPropagate::badbatch =
   "The batch node evaluator returned `1`; expected one matrix for each of `2` ordinary nodes.";
 
@@ -301,7 +304,15 @@ EndpointShiftedExpression[expr_, a_, dir_, s_Symbol] := Switch[
 
 (* True only for finite numerical endpoint values. *)
 FiniteNumericValueQ[x_] :=
-  NumericQ[x] && FreeQ[x, _DirectedInfinity | ComplexInfinity | Indeterminate];
+  NumericQ[x] && FreeQ[x, _DirectedInfinity | Indeterminate | _Overflow | _Underflow];
+
+(* SparseArray is atomic to FreeQ. Inspect stored entries and the implicit
+   value without converting a large sparse operator to a dense matrix. *)
+CHESSFiniteMatrixQ[a_SparseArray] :=
+  Length[Dimensions[a]] === 2 && FiniteNumericValueQ[a["Background"]] &&
+    VectorQ[a["NonzeroValues"], NumericQ] &&
+    FreeQ[a["NonzeroValues"], _Overflow | _Underflow];
+CHESSFiniteMatrixQ[a_] := MatrixQ[a, NumericQ] && FreeQ[a, _Overflow | _Underflow];
 
 (* Extract residue and finite part of dLog(W) at a one-sided endpoint.
    SeriesCoefficient is used directly because it is much faster than building
@@ -325,8 +336,10 @@ OneSidedLaurentData[expr_, a_, interval : {x0_, x1_}, prec_ : 200] := Module[
     Quiet @ Assuming[s > 0, Simplify[x]]
   ];
 
-  residueS = cleanLocalCoefficient @ Quiet @ Check[SeriesCoefficient[shifted, {s, 0, -1}], 0];
-  regular = cleanLocalCoefficient @ Quiet @ Check[SeriesCoefficient[shifted, {s, 0, 0}], 0];
+  residueS = cleanLocalCoefficient @ Quiet @ Check[SeriesCoefficient[shifted, {s, 0, -1}], $Failed];
+  regular = cleanLocalCoefficient @ Quiet @ Check[SeriesCoefficient[shifted, {s, 0, 0}], $Failed];
+
+  If[!AllTrue[{residueS, regular}, FiniteNumericValueQ], Return[{$Failed, $Failed, "Failed"}]];
 
   (* SeriesCoefficient was taken in s.  Convert the residue to the global t
      convention so B(t)=R/(t-a)+Mfinite+... holds for both endpoints. *)
@@ -393,6 +406,7 @@ EndpointMatrixPoleDataCached[generation_, lettersHash_, atildeHash_, a_, interva
   EndpointMatrixPoleDataCached[generation, lettersHash, atildeHash, a, interval, prec, parallelQ] = Module[
     {letterData},
     letterData = EndpointLetterPoleData[a, interval, prec, parallelQ];
+    If[!FreeQ[letterData, $Failed], Return[{$Failed, $Failed, 0, 0}]];
     {
       (* Feed the residue/finite letter vectors through the same Atilde linear
          combination used at ordinary nodes. *)
@@ -412,6 +426,7 @@ RegularizedEndpointOperatorDataCached[generation_, lettersHash_, atildeHash_, a_
   RegularizedEndpointOperatorDataCached[generation, lettersHash, atildeHash, a, interval, prec, parallelQ] = Module[
     {opData},
     opData = EndpointMatrixPoleData[a, interval, prec, parallelQ];
+    If[!FreeQ[opData, $Failed], Return[$Failed]];
     {
       (* Store endpoint operators sparsely; the source recursion acts on vectors
          and should not form dense matrix powers. *)
@@ -516,7 +531,7 @@ CHESSCollocationData::onpath =
 (* Inspect only nonzero sparse entries. Fractional powers add branch points;
    negative powers add poles. A plain polynomial one-form has no finite poles.
    NSolve can handle algebraic factors without expanding a full matrix. *)
-CHESSDetectSingularities[expressions_, variable_Symbol, precision_ : 60] := Module[
+CHESSDetectSingularities[expressions_, variable_Symbol, precision_ : 60] := Catch[Module[
   {entries, factors, roots, factor, polynomial, solutions, values, wp, unsupported},
   wp = If[precision === MachinePrecision, 40, precision];
   entries = expressions /. s_SparseArray :> Last /@ Most[ArrayRules[s]];
@@ -534,15 +549,15 @@ CHESSDetectSingularities[expressions_, variable_Symbol, precision_ : 60] := Modu
     solutions = Quiet @ Check[
       NSolve[polynomial == 0, variable, WorkingPrecision -> wp], $Failed];
     If[solutions === $Failed || !ListQ[solutions],
-      Message[CHESSDetectSingularities::factor, factor]; Return[$Failed]];
+      Message[CHESSDetectSingularities::factor, factor]; Throw[$Failed, CHESSDetectSingularities]];
     values = variable /. solutions;
     If[!VectorQ[values, NumericQ],
-      Message[CHESSDetectSingularities::factor, factor]; Return[$Failed]];
+      Message[CHESSDetectSingularities::factor, factor]; Throw[$Failed, CHESSDetectSingularities]];
     roots = Join[roots, N[values, wp]],
     {factor, factors}];
   DeleteDuplicates[SortBy[roots, {Re, Im}],
     Abs[#1 - #2] < 10^(-Floor[wp/2]) Max[1, Abs[#1], Abs[#2]] &]
-];
+], CHESSDetectSingularities];
 
 CHESSBernsteinRho[Infinity] := Infinity;
 CHESSBernsteinRho[z_] := Module[{w},
@@ -844,7 +859,9 @@ BuildNodeOperatorData[
       (* Endpoint nodes use the finite regularized pair {R,Mfinite}. *)
       {1, endpointOperators[[endpointIndex, 1]], endpointOperators[[endpointIndex, 2]]},
       (* Ordinary nodes use the numerical differential matrix B(t_j). *)
-      {0, SparseArray[N[nAfun[nodes[[j]], "Precision" -> precA], prec]]}
+      Quiet @ Check[
+        {0, SparseArray[N[nAfun[nodes[[j]], "Precision" -> precA], prec]]},
+        $Failed, {Power::infy, Infinity::indet}]
     ]
   ];
 
@@ -904,7 +921,7 @@ CHESSBuildLinearSolver[matrix_, method_] :=
 
 (* Reject failed LinearSolve output before it contaminates later weight layers. *)
 CHESSValidSolutionMatrixQ[solution_, dims : {_Integer?Positive, _Integer?Positive}] :=
-  MatrixQ[solution] && Dimensions[solution] == dims && FreeQ[solution, _LinearSolve];
+  Dimensions[solution] === dims && CHESSFiniteMatrixQ[solution];
 
 (* Solve the scalar collocation system against n right-hand sides at once.
    The full vector is interpreted as a node-by-component matrix of size
@@ -919,6 +936,8 @@ CHESSScalarCollocationSolve[scalarSolverOrMatrix_, rhs_, n_Integer?Positive, met
     prec
   ];
 
+  If[!CHESSFiniteMatrixQ[rhsMatrix], Return[$Failed]];
+
   (* Accept either a pre-factored LinearSolveFunction or a raw matrix. *)
   scalarSolver = If[
     Head[scalarSolverOrMatrix] === LinearSolveFunction,
@@ -928,7 +947,7 @@ CHESSScalarCollocationSolve[scalarSolverOrMatrix_, rhs_, n_Integer?Positive, met
   If[Head[scalarSolver] =!= LinearSolveFunction, Return[$Failed]];
 
   (* Solving all master components at once reuses the same scalar factorization. *)
-  solutionMatrix = Quiet[scalarSolver[rhsMatrix]];
+  solutionMatrix = Quiet @ Check[scalarSolver[rhsMatrix], $Failed, {Power::infy, Infinity::indet}];
   If[
     !CHESSValidSolutionMatrixQ[solutionMatrix, Dimensions[rhsMatrix]],
     Return[$Failed]
@@ -965,14 +984,14 @@ Options[SpectralPropagate] = Join[DeleteCases[Options[CHESSCollocationData], "Re
    Epsilon coefficients are solved one layer at a time. The Chebyshev matrix is
    scalar in the master-integral index, so this avoids the huge Kronecker system
    and solves a small node matrix with many right-hand sides. *)
-SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[SpectralPropagate]] := Module[
+SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[SpectralPropagate]] := Catch[Module[
   {
     m, prec, precA, endpointPrec, collocation, nodes, derivMat, n, k,
     scalarBaseBlock, scalarSolver, solverMethod, coeffSolutions, rhs, solutionMat,
     values, finalValue, coeff, j, offset, regularizedEndpoints, activeRegularizedEndpoints, endpointSubBlocks,
     endpointInfo, parallelQ, nodeParallelQ, nodeSubBlocks, source,
     leftEndpointRegularized, zValues, batchEvaluatorQ, batchThreadCount,
-    parallelSpec, kernelSpec
+    parallelSpec, kernelSpec, badRow, firstNode
   },
   (* Read options once so the inner loops do not repeatedly call OptionValue. *)
   m = OptionValue["Nodes"];
@@ -987,6 +1006,9 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
   If[collocation === $Failed, Return[$Failed]];
   nodes = N[collocation[[1]], prec];
   derivMat = N[collocation[[2]], prec];
+
+  If[!CHESSFiniteMatrixQ[y0] || !CHESSFiniteMatrixQ[derivMat],
+    Message[SpectralPropagate::invalid, "boundary or grid"]; Return[$Failed]];
 
   (* y0 is n x k: n master integrals and k epsilon coefficients. *)
   n = Dimensions[y0][[1]];
@@ -1029,6 +1051,10 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     {point, activeRegularizedEndpoints}
   ];
 
+  If[!AllTrue[endpointSubBlocks, Function[pair,
+      ListQ[pair] && AllTrue[pair, CHESSValidSolutionMatrixQ[#, {n, n}] &]]],
+    Message[SpectralPropagate::invalid, "endpoint operators"]; Return[$Failed]];
+
   (* Public diagnostic metadata: {endpoint, directLetterCount, poleLetterCount}. *)
   endpointInfo = Table[
     With[{data = EndpointMatrixPoleData[point, {x0, x1}, endpointPrec, parallelQ]},
@@ -1042,6 +1068,7 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
   If[nodeParallelQ, CHESSPrepareNodeParallel[nAfun]];
 
   (* Build B(t_j) for ordinary nodes and endpoint operator data for endpoint nodes. *)
+  firstNode = If[TrueQ[leftEndpointRegularized], 1, 2];
   nodeSubBlocks = BuildNodeOperatorData[
     nAfun,
     nodes,
@@ -1052,10 +1079,18 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     nodeParallelQ,
     (* Ordinary propagation starts at node 2 because node 1 is the boundary row.
        Lifted left regularization starts at node 1 because z is unknown there. *)
-    If[TrueQ[leftEndpointRegularized], 1, 2],
+    firstNode,
     batchThreadCount
   ];
   If[nodeSubBlocks === $Failed, Return[$Failed]];
+  (* Validate on the main kernel as well: parallel and batch evaluators can
+     return a malformed or nonfinite matrix without a local message. *)
+  badRow = SelectFirst[Range[Length[nodeSubBlocks]], Function[i,
+    With[{row = nodeSubBlocks[[i]]},
+      !ListQ[row] || (First[row] === 0 && !CHESSValidSolutionMatrixQ[row[[2]], {n, n}])]]];
+  If[IntegerQ[badRow],
+    Message[SpectralPropagate::invalid, Row[{"operator at node ", firstNode + badRow - 1}]];
+    Return[$Failed]];
 
   (* The scalar collocation matrix is the same for every master integral. *)
   scalarBaseBlock = N[
@@ -1067,8 +1102,11 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
     prec
   ];
   scalarSolver = CHESSBuildLinearSolver[scalarBaseBlock, solverMethod];
-  If[Head[scalarSolver] =!= LinearSolveFunction, Return[$Failed]];
+  If[Head[scalarSolver] =!= LinearSolveFunction,
+    Message[SpectralPropagate::invalid, "scalar factorization"]; Return[$Failed]];
 
+  (* Return inside Do would exit only the loop. Throw past result packaging
+     if any layer fails, including the last one. *)
   (* coeffSolutions[[c,j]] is the vector of all master integrals at epsilon
      coefficient c and node j.  Previous coefficients drive later ones. *)
   coeffSolutions = ConstantArray[0, {k, m + 1, n}];
@@ -1093,7 +1131,7 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
       If[
         solutionMat === $Failed,
         Message[SpectralPropagate::solvefail, coeff, Head[solutionMat], Dimensions[solutionMat]];
-        Return[$Failed];
+        Throw[$Failed, SpectralPropagate];
       ];
       zValues = solutionMat;
 
@@ -1126,15 +1164,18 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
       If[
         solutionMat === $Failed,
         Message[SpectralPropagate::solvefail, coeff, Head[solutionMat], Dimensions[solutionMat]];
-        Return[$Failed];
+        Throw[$Failed, SpectralPropagate];
       ];
       coeffSolutions[[coeff]] = solutionMat;,
       {coeff, 1, k}
     ];
   ];
 
+  If[TrueQ[leftEndpointRegularized] && !AllTrue[coeffSolutions, CHESSFiniteMatrixQ],
+    Message[SpectralPropagate::invalid, "reconstructed coefficients"]; Return[$Failed]];
+
   (* Repackage node values and final epsilon series in the legacy result shape. *)
-  (* Each node value is flattened as {all eps coefficients for master 1, ...},
+  (* Each node value is flattened as {all masters at order 0, all masters at order 1, ...},
      matching older downstream scripts. *)
   values = Table[
     Flatten[coeffSolutions[[All, j]], 1],
@@ -1149,7 +1190,7 @@ SpectralPropagateSequential[nAfun_, y0_, {x0_, x1_}, opts : OptionsPattern[Spect
   With[{result = {nodes, values, finalValue,
       Transpose[{activeRegularizedEndpoints, endpointSubBlocks}], endpointInfo, "SequentialEpsilon"}},
     If[collocation[[3]] === {}, result, Append[result, collocation[[3]]]]]
-];
+], SpectralPropagate];
 
 (* Public entry point. *)
 SpectralPropagate[nAfun_, y0_, interval_, opts : OptionsPattern[]] :=

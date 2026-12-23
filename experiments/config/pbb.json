@@ -1,0 +1,22 @@
+{
+  "purpose": "Table 8. The reference is numerical. Hash the 316 by 7 matrix after rounding each entry in units of 10^-55 with Wolfram Hash.",
+  "shape": [316, 7],
+  "target_digits": 45,
+  "paper_kernels": 24,
+  "scan": [40, 48, 56, 64, 72],
+  "reference_m": 120,
+  "reference_hash": "b453c37536d64fec4bea009d370166dd99146feb08cc666eac94209aec1d6f53",
+  "CHESS": {"m": 54, "precision": 100, "matrix_precision": 120},
+  "DiffExp": {
+    "version": "1.1",
+    "sha256": "67fa23a0be32f747e292debcf3142b0ecef2cf526335b5b31f5ec7dd9cdeace7",
+    "precision": 80,
+    "expansion_order": 20,
+    "accuracy_goal": 15,
+    "chop_precision": 40,
+    "division_order": 4,
+    "radius": 1,
+    "segmentation": "Predivision",
+    "pade": true
+  }
+}

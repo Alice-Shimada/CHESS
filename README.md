@@ -48,6 +48,35 @@ by these examples. The 3L5P node differences estimate convergence; they are not
 independent reference values. Test logs and development files are not part of
 this distribution.
 
+## Reproducing Paper Results
+
+Version **0.3.1** keeps the successful result format and returns `$Failed`
+with a diagnostic on invalid node data or a failed solve. See the
+[change log](CHANGELOG.md). Check the result before calling an accessor.
+
+Use `examples/` for short demonstrations and smoke tests. Use
+[experiments/](experiments/README.md) for the controlled measurements,
+their exact commands, input provenance, numerical tolerances and timing
+conventions. The [verification record](experiments/VERIFICATION.md)
+lists the checks run on a clean checkout.
+
+| Paper result | Entry points in `experiments/` |
+|---|---|
+| Figure 5 and Table 6 | `stability_endpoint.wls` |
+| Table 7 | `scaling.wls` |
+| Table 8 | `pbb_accuracy_scan.wls`, `pbb_matrix.wls`, `measure_rss.py` and `pbb_matched.wls` |
+| Table 9 | `triangle_warm.wls` |
+| Appendix D | `triangle_sensitivity.wls` |
+
+The exact-solution, scalar stability and scaling checks need only
+Wolfram and Python 3.9+.
+
+```bash
+wolframscript -file experiments/stability_endpoint.wls
+wolframscript -file experiments/scaling.wls
+python3 experiments/audit_revision.py --controlled-only
+```
+
 ## Canonical interface
 
 ```wl
@@ -56,7 +85,7 @@ result = SpectralPropagate[nAt, boundaryValues, {0, 1},
   "Nodes" -> 48, "Precision" -> 100, "WorkingPrecisionA" -> 120,
   "RegularizedEndpoints" -> {"Left"},
   "ParallelKernels" -> 12, "ConformalMap" -> Automatic];
-final = CHESSFinalState[result];
+If[result =!= $Failed, final = CHESSFinalState[result]];
 ```
 
 Boundary values have one row per integral and consecutive epsilon coefficients
@@ -83,7 +112,7 @@ Get["ChessNonCanonical.wl"];
 result = SpectralPropagatePolynomialEpsilon[matrices, boundaryValues, {0, 1},
   "Nodes" -> 48, "Precision" -> 100, "WorkingPrecisionA" -> 120,
   "ParallelKernels" -> 12];
-final = CHESSFinalState[result];
+If[result =!= $Failed, final = CHESSFinalState[result]];
 ```
 
 The evaluator accepts `(t, precision)` or just `t`; a list of individual matrix

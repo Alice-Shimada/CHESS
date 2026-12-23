@@ -1,0 +1,25 @@
+{
+  "purpose": "Figure 5 and Tables 6, 7. Degrees m give m+1 points on [0,1]. Scaling rows list m, dimension N and number K of retained coefficients.",
+  "endpoint": {
+    "degrees": [8, 16, 24, 32, 48, 64],
+    "ordinary_degree": 24,
+    "precision": 110,
+    "matrix_precision": 140,
+    "endpoint_precision": 140,
+    "orders": 7
+  },
+  "scalar": {"degrees": [8, 16, 32, 64, 96, 128], "precision": 100},
+  "scaling": {
+    "precision": 100,
+    "matrix_precision": 120,
+    "cases": [
+      [24, 128, 8],
+      [48, 128, 8],
+      [96, 128, 8],
+      [48, 32, 8],
+      [48, 512, 8],
+      [48, 128, 4],
+      [48, 128, 16]
+    ]
+  }
+}

@@ -14,7 +14,7 @@
 
 ChessNonCanonical::base =
   "The canonical CHESS package was not found at `1`. Keep Chess.wl in the same directory as ChessNonCanonical.wl.";
-$CHESSNonCanonicalVersion = "0.3.0";
+$CHESSNonCanonicalVersion = "0.3.1";
 
 (* Load the canonical implementation from the extension's own directory. *)
 If[!ValueQ[$CHESSVersion] || DownValues[CHESSCollocationData] === {},
@@ -96,12 +96,8 @@ Options[SpectralPropagatePolynomialEpsilon] = Join[
 (* Coefficient evaluators and endpoint data *)
 
 (* Validate stored nonzeros without densifying a coefficient matrix. *)
-CHESSNonCanonicalNumericSparseQ[m_] := Module[{rules},
-  rules = Most[ArrayRules[SparseArray[m]]];
-  rules === {} || VectorQ[rules[[All, 2]], NumericQ]
-];
-
-CHESSNonCanonicalNumericRowsQ[rows_] := VectorQ[Flatten[rows], NumericQ];
+CHESSNonCanonicalNumericSparseQ[m_] := CHESSFiniteMatrixQ[m];
+CHESSNonCanonicalNumericRowsQ[rows_] := CHESSFiniteMatrixQ[rows];
 
 (* The extension accepts f[t,precision] and f[t]; canonical nAt uses a
    Precision option, so callers can wrap it in Function[{t,p},nAt[t,...]]. *)
@@ -163,7 +159,7 @@ CHESSNonCanonicalEndpointLookup[point_, endpointData_, degree_Integer, n_Integer
   If[entry === $Failed || Length[entry] < degree + 1, Return[$Failed]];
   data = ({SparseArray[N[#[[1]], prec]], SparseArray[N[#[[2]], prec]]} &) /@ Take[entry, degree + 1];
   If[
-    !And @@ (Dimensions[#[[1]]] == {n, n} && Dimensions[#[[2]]] == {n, n} & /@ data),
+    !AllTrue[Flatten[data, 1], CHESSValidSolutionMatrixQ[#, {n, n}] &],
     Return[$Failed]
   ];
   data
@@ -251,7 +247,7 @@ CHESSNonCanonicalCoupledSolve[solver_, rhsRows_, active_, prec_] := Module[
   rhs = SetPrecision[rhsRows[[All, active]], prec];
   If[!CHESSNonCanonicalNumericRowsQ[rhs], Return[$Failed]];
   sol = Quiet @ Check[solver[Flatten[rhs]], $Failed];
-  If[sol === $Failed || !VectorQ[sol, NumericQ] || Length[sol] =!= Length[Flatten[rhs]],
+  If[sol === $Failed || !VectorQ[sol, FiniteNumericValueQ] || Length[sol] =!= Length[Flatten[rhs]],
     Return[$Failed]];
   Partition[SetPrecision[sol, prec], Length[active]]
 ];
@@ -297,7 +293,7 @@ CHESSNonCanonicalEndpointSource[
 (* ::Section:: *)
 (* Sequential epsilon propagation *)
 
-SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsPattern[]] := Module[
+SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsPattern[]] := Catch[Module[
   {
     m, prec, precA, solverMethod, segments, regularizedEndpoints, endpointDataSpec, degreeOpt,
     kernels, definitionsReady, collocation, nodes, derivMat, n, k, parallelQ,
@@ -310,6 +306,8 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
     coeffDerivatives, zRows, zDerivatives, sj, endpointDataAt, jpos, batchEvaluatorQ,
     batchThreadCount, ordinaryIndices, batchValues, zeroMatrixList, index
   },
+  If[!CHESSFiniteMatrixQ[y0],
+    Message[SpectralPropagate::invalid, "boundary"]; Return[$Failed]];
   m = OptionValue["Nodes"];
   m = Which[
     IntegerQ[m] && m > 0,
@@ -349,7 +347,8 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
             EndpointPointIndex[#, segmentPoints[[{s, s + 1}]]] > 0 &],
           "ParallelDefinitionsReady" -> definitionsReady}]
       ];
-      If[segResult === $Failed, Return[$Failed]];
+      (* A failed segment invalidates the entire path, including its prefix. *)
+      If[segResult === $Failed, Throw[$Failed, SpectralPropagatePolynomialEpsilon]];
       segmentNodes = segResult[[1]];
       segmentValues = segResult[[2]];
       If[s === 1,
@@ -463,7 +462,7 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
           If[ListQ[batchValues[[index]]], Length[batchValues[[index]]], 0],
           degree
         ];
-        Return[$Failed],
+        Throw[$Failed, SpectralPropagatePolynomialEpsilon],
         SparseArray[N[#, precA]] & /@ Take[batchValues[[index]], degree + 1]
       ],
       {index, Length[batchValues]}
@@ -480,7 +479,9 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
       Table[matrixAtNode[j], {j, 1, m + 1}]
     ]
   ];
-  If[!FreeQ[matricesByNode, $Failed], Return[$Failed]];
+  If[!AllTrue[matricesByNode, Function[row,
+      ListQ[row] && AllTrue[row, CHESSValidSolutionMatrixQ[#, {n, n}] &]]],
+    Message[SpectralPropagate::invalid, "polynomial node operators"]; Return[$Failed]];
   bByPower = Table[matricesByNode[[j, p + 1]], {p, 0, degree}, {j, 1, m + 1}];
   b0Nodes = bByPower[[1]];
 
@@ -493,7 +494,8 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
     prec
   ];
   scalarSolver = CHESSBuildLinearSolver[scalarBaseBlock, solverMethod];
-  If[Head[scalarSolver] =!= LinearSolveFunction, Return[$Failed]];
+  If[Head[scalarSolver] =!= LinearSolveFunction,
+    Message[SpectralPropagate::invalid, "scalar factorization"]; Return[$Failed]];
 
   active = Sort @ DeleteDuplicates @ Join[
     CHESSNonCanonicalActiveSupport[b0Nodes],
@@ -509,7 +511,8 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
     ];
     CHESSBuildLinearSolver[coupledMatrix, solverMethod]
   ];
-  If[active =!= {} && Head[coupledSolver] =!= LinearSolveFunction, Return[$Failed]];
+  If[active =!= {} && Head[coupledSolver] =!= LinearSolveFunction,
+    Message[SpectralPropagate::invalid, "coupled factorization"]; Return[$Failed]];
 
   coeffSolutions = ConstantArray[0, {k, m + 1, n}];
   coeffDerivatives = ConstantArray[0, {k, m + 1, n}];
@@ -561,19 +564,19 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
     ];
     If[!CHESSNonCanonicalNumericRowsQ[rhsRows],
       Message[SpectralPropagatePolynomialEpsilon::solvefail, coeff];
-      Return[$Failed]
+      Throw[$Failed, SpectralPropagatePolynomialEpsilon]
     ];
 
     If[active === {},
       solutionRows = CHESSScalarCollocationSolve[scalarSolver, rhsRows, n, solverMethod, prec];
       If[solutionRows === $Failed,
         Message[SpectralPropagatePolynomialEpsilon::solvefail, coeff];
-        Return[$Failed]
+        Throw[$Failed, SpectralPropagatePolynomialEpsilon]
       ],
       activeRows = CHESSNonCanonicalCoupledSolve[coupledSolver, rhsRows, active, prec];
       If[activeRows === $Failed,
         Message[SpectralPropagatePolynomialEpsilon::solvefail, coeff];
-        Return[$Failed]
+        Throw[$Failed, SpectralPropagatePolynomialEpsilon]
       ];
       solutionRows[[All, active]] = activeRows;
       If[inactive =!= {},
@@ -589,7 +592,7 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
         ];
         If[inactiveSolution === $Failed,
           Message[SpectralPropagatePolynomialEpsilon::solvefail, coeff];
-          Return[$Failed]
+          Throw[$Failed, SpectralPropagatePolynomialEpsilon]
         ];
         solutionRows[[All, inactive]] = inactiveSolution
       ]
@@ -612,6 +615,8 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
     {coeff, 1, k}
   ];
 
+  If[!AllTrue[coeffSolutions, CHESSFiniteMatrixQ] || !AllTrue[coeffDerivatives, CHESSFiniteMatrixQ],
+    Message[SpectralPropagate::invalid, "reconstructed coefficients"]; Return[$Failed]];
   values = Table[Flatten[coeffSolutions[[All, j]], 1], {j, 1, m + 1}];
   finalValue = Transpose[coeffSolutions[[All, -1]]];
   With[{result = {
@@ -624,4 +629,4 @@ SpectralPropagatePolynomialEpsilon[matrixSpec_, y0_, {x0_, x1_}, opts : OptionsP
       active === {}, "PolynomialEpsilonCanonicalCompatible", {"PolynomialEpsilonActiveSupport", Length[active]}
     ]
   }}, If[collocation[[3]] === {}, result, Append[result, collocation[[3]]]]]
-];
+], SpectralPropagatePolynomialEpsilon];
