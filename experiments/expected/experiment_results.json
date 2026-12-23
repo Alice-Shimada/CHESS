@@ -1,0 +1,233 @@
+{
+  "date": "2026-09-28",
+  "record_kind": "Numerical measurements transcribed from completed Dell terminal outputs; errors shown to the reported precision.",
+  "environment": "Mathematica 14.3.0, Linux x86-64, Dell i9-13950HX workstation",
+  "canonical_chess_version": "0.3.0",
+  "canonical_chess_sha256": "18927619171a04a5c115afaabaa8637876511f3ca1369b298e540c01d41b806a",
+  "diffexp_version": "1.1",
+  "diffexp_sha256": "67fa23a0be32f747e292debcf3142b0ecef2cf526335b5b31f5ec7dd9cdeace7",
+  "manuscript_numbers_replaced": false,
+  "conformal_map_used": false,
+  "scalar_stability": {
+    "interval": [0, 1],
+    "precision": 100,
+    "columns": ["m", "norm_K_inverse_inf", "condition_K_inf", "norm_L_inverse_inf", "condition_L_inf"],
+    "rows": [
+      [8, 2, 256, 1.2201746937156, 157.4025354893],
+      [16, 2, 1024, 1.2315905524978, 631.8059534314],
+      [32, 2, 4096, 1.2344308614046, 2529.3488350181],
+      [64, 2, 16384, 1.2351400587493, 10119.5025013331],
+      [96, 2, 36864, 1.2352713526977, 22769.7568442762],
+      [128, 2, 65536, 1.2353173027034, 40480.1126922892]
+    ],
+    "limitation": "Scalar node matrices only; not a certificate for boundary, matrix evaluation, residues or full-system error."
+  },
+  "controlled_endpoints": {
+    "precision": 110,
+    "precision_A": 140,
+    "precision_endpoint": 140,
+    "kernels": 1,
+    "epsilon_orders": [0, 6],
+    "reference": "Exact J=(1,epsilon*g(t)/(1-epsilon)), B={{0,0},{gprime,gprime/g}}",
+    "error_scope": "maximum over both components, every retained coefficient and all grid nodes",
+    "columns": ["m", "left_error", "right_error", "both_error"],
+    "rows": [
+      [8, "6.207417593e-7", "5.399171739e-5", "4.128543735e-7"],
+      [16, "2.899649809e-13", "1.207358794e-10", "2.539625464e-13"],
+      [24, "1.805114743e-19", "1.560058458e-16", "1.699006340e-19"],
+      [32, "1.235064197e-25", "1.665406561e-22", "1.196453557e-25"],
+      [48, "6.562778133e-38", "1.482374327e-34", "6.415040492e-38"],
+      [64, "3.675340694e-50", "1.128024409e-46", "3.582017629e-50"]
+    ],
+    "ordinary_m24": {
+      "Left": {
+        "status": "complete",
+        "error": "9.262238960e-16"
+      },
+      "Right": {
+        "status": "failed"
+      },
+      "Both": {
+        "status": "failed"
+      }
+    },
+    "correction": "0.3.0 partial grids gave 0.5 and 0.1712792970 for Right and Both. Neither is a valid error. Failure confirmed by replay, not by an archived message log."
+  },
+  "pbb_accuracy_scan": {
+    "reference": "stored CHESS m=120 numerical convergence reference, not independent certification",
+    "precision": 100,
+    "precision_A": 120,
+    "requested_kernels": 24,
+    "actual_chess_kernels": 24,
+    "columns": ["m", "seconds_single_successive_call", "discrepancy", "digits"],
+    "rows": [
+      [40, 12.425032, "4.832006830e-35", 34.31587246],
+      [48, 9.136408, "4.534988978e-42", 41.34342376],
+      [56, 9.850138, "4.409215139e-49", 48.35563871],
+      [64, 10.763015, "4.406057010e-56", 55.35594989],
+      [72, 11.655802, "4.500413886e-63", 62.34674754]
+    ],
+    "timing_note": "Successive calls in one session, not warm medians."
+  },
+  "pbb_accuracy_aligned": {
+    "common_target_digits": 45,
+    "masters": 316,
+    "retained_coefficients": 7,
+    "requested_kernels_each": 24,
+    "reference": "same stored CHESS m=120 convergence reference; not independent absolute-error certification",
+    "first_complete_calls": {
+      "CHESS": {
+        "m": 54,
+        "precision": 100,
+        "precision_A": 120,
+        "seconds": 14.065699,
+        "discrepancy": "2.489927429394854e-47",
+        "digits": 46.6038133105,
+        "peak_summed_RSS_MiB": 4551.5078125,
+        "status": "complete"
+      },
+      "DiffExp": {
+        "working_precision": 80,
+        "expansion_order": 20,
+        "accuracy_goal": 15,
+        "chop_precision": 40,
+        "division_order": 4,
+        "radius_parameter": 1,
+        "pade": true,
+        "seconds": 201.667857,
+        "discrepancy": "1.197101948963679e-46",
+        "digits": 45.9218688621,
+        "peak_summed_RSS_MiB": 4555.58203125,
+        "status": "complete"
+      }
+    },
+    "CHESS_warm_seconds": [9.700223, 9.656436, 9.797376],
+    "CHESS_warm_median_seconds": 9.700223,
+    "CHESS_warm_peak_summed_RSS_MiB": [4663.15625, 4739.0546875, 4815.546875],
+    "DiffExp_warm_status": "subsequent run interrupted at the total execution-time guard; no complete warm observation",
+    "DiffExp_warm_median_seconds": null,
+    "excluded_attempts": ["an initial driver failed due to symbol-context shadowing and supplied no numerical result", "the unfinished DiffExp repetition supplies no timing, error or benchmark RSS measurement"],
+    "comparison_note": "Only first complete calls are used for the approximately 14.3 ratio; no warm/cold mixing. Requested parallelism is recorded. The post-run DiffExp Kernels[] query returned zero; the actual transient parallel-kernel count was not recorded, so 24 is not asserted as an independently measured simultaneous count."
+  },
+  "triangle_warm": {
+    "masters": 18,
+    "retained_coefficients": 5,
+    "precision": 260,
+    "precision_A": 360,
+    "kernels": 24,
+    "reference": "independent bundled AMFlow endpoint",
+    "protocol": "one warmup per grid followed by five timed complete solves; input loading, explicit distribution and kernel launch excluded",
+    "rows": [
+      {
+        "m": 96,
+        "seconds": [0.38197, 0.388975, 0.385309, 0.385367, 0.377118],
+        "median": 0.385309,
+        "error": "3.501877889739113e-39"
+      },
+      {
+        "m": 144,
+        "seconds": [0.797527, 0.796039, 0.793895, 0.792697, 0.794783],
+        "median": 0.794783,
+        "error": "2.397237746403792e-59"
+      }
+    ]
+  },
+  "scaling": {
+    "precision": 100,
+    "precision_A": 120,
+    "kernels": 1,
+    "reference": "analytic endpoint coefficients (lambda_i log 2)^r/r!; no endpoint poles",
+    "columns": ["m", "N", "K", "five_warm_seconds", "median_seconds", "maximum_endpoint_discrepancy"],
+    "rows": [
+      [
+        24,
+        128,
+        8,
+        [0.072967, 0.072236, 0.07236, 0.074599, 0.072567],
+        0.072567,
+        "2.268718878e-17"
+      ],
+      [
+        48,
+        128,
+        8,
+        [0.216378, 0.217872, 0.215976, 0.219308, 0.217981],
+        0.217872,
+        "1.289345126e-35"
+      ],
+      [
+        96,
+        128,
+        8,
+        [0.744673, 0.746955, 0.752437, 0.745516, 0.74428],
+        0.745516,
+        "2.698761802e-72"
+      ],
+      [
+        48,
+        32,
+        8,
+        [0.067654, 0.067682, 0.067839, 0.067605, 0.067488],
+        0.067654,
+        "1.289345126e-35"
+      ],
+      [
+        48,
+        512,
+        8,
+        [0.868334, 0.848183, 0.856081, 0.835881, 0.834755],
+        0.848183,
+        "1.289345126e-35"
+      ],
+      [
+        48,
+        128,
+        4,
+        [0.11478, 0.114234, 0.114648, 0.115153, 0.114581],
+        0.114648,
+        "6.066448450e-37"
+      ],
+      [
+        48,
+        128,
+        16,
+        [0.434035, 0.433639, 0.433525, 0.433807, 0.435483],
+        0.433807,
+        "1.632570499e-35"
+      ]
+    ]
+  },
+  "source_sha256": "843b5a1d837e7ce73cc4a5187b74631c55241fe457c1aead31ab0b579d8cff06",
+  "canonical_chess_commit": "d641f7f85dea4c3fe54bed32bf1e62277c273776",
+  "F120_archive": {
+    "source": "June 2026 PBB final100.m, paper path, signs +1, left regularization, 24 subkernels, p=100, pA=120. The original solver predates 0.3.0.",
+    "solver_sha256": "d05629b51123d0d68ab8e85903bcf0a18d56f1256d4d9cb5653c6efe8008258f",
+    "file_sha256": "6fe212a64308e11f484ce51afa2de300a647fff7755c2ddd6934165ec8ebcbf8",
+    "rounded_matrix_hash": "b453c37536d64fec4bea009d370166dd99146feb08cc666eac94209aec1d6f53"
+  },
+  "patch_check": {
+    "version": "0.3.1",
+    "environment": "Wolfram 14.3.0, macOS ARM64, serial",
+    "sha256": {
+      "Chess.wl": "da0d5f7c007b69d68f94353ff04a20b612c3fafe3e704e87af44269c22a57e29",
+      "ChessNonCanonical.wl": "1f474bb19f72064f3483feede10be0d2cb4f72580eda5e5e4175ba28d6a372dc",
+      "experiments/config/controlled.json": "136d5a35a533e20a67884dbad489022ef1c86797bf8be249fcc1f99eb54506be",
+      "experiments/config/pbb.json": "abe7ebf212b0784753c81e87d692b76a2f86894cb935d827619946c72e860555",
+      "data/3L5P/PBB/Atilde.m": "061a1b90dd20575359396ae7eb0486731dead99ebf52fcb6658a3677fa3d069d",
+      "data/3L5P/PBB/BCnum.m": "8cec11c256a38495bd533d32265481dbacb0efc5ef3fc55d67b06a9211f0968d",
+      "data/3L5P/PBB/dLettersLine.wl": "0dfbbb212498449285f1250947db1d71f38e218e68e5eb55a93948517706c544",
+      "data/3L5P/PBB/manifest.m": "cfeb1761341b0a4df5880e9fdbafda84578842e9cc5408451d5145c689b00639",
+      "data/NPTriangleB/family_b_matrix.wl": "bf1819d93e8c090234dc400ad3fed8de241e0ea5759e24bcfae64d755395fd7b",
+      "data/NPTriangleB/reference/boundary_y0p01.wl": "57e763e7eaf1cd5b1bd8630f0efcae396ba482ce10f48c5716c16561b62190ea",
+      "data/NPTriangleB/reference/reference_y0p05.wl": "5dcb3342e3b2b18afb1aab05aee559c1641ae888fcbd5ce6b38d98fa8cd18e96"
+    }
+  },
+  "triangle_sensitivity": {
+    "source": "Appendix D, new serial check with Wolfram 14.3.0 on macOS ARM64, 0.3.1",
+    "degrees": [96, 144],
+    "step_exponents": [25, 30],
+    "precision": 260,
+    "matrix_precision": 360,
+    "norms": [1, 653.8418393200808, 583.2295049754828, 1073.0056930061126, 686.8917285864432]
+  }
+}
